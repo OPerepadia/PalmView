@@ -72,8 +72,10 @@ play. Its design comes from how the TX's network behaves:
   starves the other: neither its data nor a new handshake gets through. So
   only one request is in flight, and it never asks for more than its ring
   can take.
-- **Kept-open connections.** Each new TLS handshake blocks the player for
-  about 2 s. Each stream keeps its connection open between requests.
+- **Kept-open connections.** Each new TLS handshake blocks the player: up
+  to 0.84 s with PalmTLS 0.1.12, long enough to empty the 0.74 s sound ring,
+  and about 0.13 s with 0.1.17. Each stream keeps its connection open
+  between requests.
 - **Paced reads.** TLS decrypts each 16 KB record in one go. Reading at the
   full 200 KB/s makes too many frames late, so a response is read a little
   faster than the video plays.
@@ -83,6 +85,11 @@ play. Its design comes from how the TX's network behaves:
   each second at 144p. PalmTLS lists it first, and YouTube's servers choose it.
 - **Never waiting.** Sockets stay non-blocking, and a socket is only read
   when it has data.
+- **Long redirects.** YouTube sometimes moves a stream to another server
+  with a 302, and its Location is as long as the stream URL. PalmTLS's HTTP
+  parser fails a redirect it cannot hold, so the Makefile raises its limits
+  (`HTTP_FLAGS`). The parser holds one header line at a time, so
+  `net_job.c` picks `X-Head-Seqnum` out of the header bytes itself.
 
 Seeking uses each file's segment index (`sidx`). Video goes back to the
 start of the segment, which begins with a keyframe. Sound segments are

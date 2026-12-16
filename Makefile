@@ -95,18 +95,22 @@ SDK_INCLUDES := -isystem$(SDK) -isystem$(SDK)/Core -isystem$(SDK)/Core/Hardware 
 	-isystem$(SDK)/Libraries -isystem$(SDK)/Libraries/PalmOSGlue
 ABI_FLAGS := -Wno-multichar -m68000 -mno-align-int -mpcrel -fpic -fshort-enums -mshort
 WARN_FLAGS := -Wall -Wextra -Wsign-compare -Wno-unused-parameter
+# YouTube's redirect URLs run up to YT_URL_CAPACITY (1536). The HTTP parser
+# fails a redirect whose Location it cannot hold, and holds one header line.
+HTTP_FLAGS := -DHTTP_LOCATION_CAPACITY=1536 -DHTTP_HEADER_LINE_CAPACITY=1600
 # -fno-merge-constants keeps each file's strings next to its code; merged
 # strings can land out of PC-relative reach.
 COMMON_FLAGS := $(ABI_FLAGS) $(WARN_FLAGS) -std=gnu17 -MMD -MP -ffunction-sections \
 	-fdata-sections -fno-merge-constants -DPALMOS -DAPP_CREATOR="'$(APP_CREATOR)'" -Isrc/core -Isrc/palm -Isrc/arm -I$(TJPGD) \
-	-I$(PALM_TLS)/library/include -I$(HTTP_COMPONENT)/include $(SDK_INCLUDES)
+	-I$(PALM_TLS)/library/include -I$(HTTP_COMPONENT)/include $(HTTP_FLAGS) $(SDK_INCLUDES)
 # Debug builds optimize for size too: -O1 code no longer fits in 64 KB.
 PROFILE_FLAGS := $(if $(filter release,$(PROFILE)),-Os,-Os -g)
 LDFLAGS := $(ABI_FLAGS) $(PROFILE_FLAGS) -nostartfiles -Wl,--gc-sections \
 	-Wl,-T,$(ROOT)/src/palm/linker.lkr -Wl,-Map,$(MAP)
 
 HOST_FLAGS := -std=c99 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O1 -g \
-	-fsanitize=address,undefined -Ihost/shim -Isrc/core -I$(TJPGD) -I$(HTTP_COMPONENT)/include
+	-fsanitize=address,undefined -Ihost/shim -Isrc/core -I$(TJPGD) -I$(HTTP_COMPONENT)/include \
+	$(HTTP_FLAGS)
 PVIEW := $(HOST_DIR)/pview
 JSON_DUMP := $(HOST_DIR)/json_dump
 UNIT_TESTS := $(HOST_DIR)/unit_tests

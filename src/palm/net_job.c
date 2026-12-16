@@ -14,6 +14,8 @@
 #define SLOW_STEP_MS 100
 /* New connections tried when one is reset before TLS starts */
 #define MAX_RECONNECTS 2
+/* Room for a header line holding a number, such as "X-Head-Seqnum: 855778" */
+#define NUMBER_LINE_CAPACITY 48
 
 /* Log lines for the phase just finished, by NetJobPhase */
 static const Char kPhaseLines[5][16] = {
@@ -58,6 +60,9 @@ struct NetJob {
     Boolean bufferFilled;       /* TLS may have more right away */
     Char *locationP;
     UInt16 locationCapacity;
+    /* The header line coming in; the parser keeps it to itself */
+    Char line[NUMBER_LINE_CAPACITY];
+    UInt16 lineLength;
     const Char *tagP;
     UInt8 buffer[NET_JOB_IO_CAPACITY];
 };
@@ -308,43 +313,44 @@ void NetJobKeepLocation(NetJob *jobP, Char *bufferP, UInt16 capacity)
     if (capacity != 0) bufferP[0] = '\0';
 }
 
-/* The value of header nameP ("Name:"), or 0. */
-static const Char *FindHeader(const NetJob *jobP, const Char *nameP)
+/* The parser holds one header line at a time, so the number header is
+ * picked out as the bytes go by. A longer line is not the one wanted. */
+static void WatchHeader(NetJob *jobP, UInt8 c)
 {
-    const Char *p = jobP->parser.headers;
-    UInt16 length = StrLen(nameP);
-    while ((p = StrChr(p, '\n')) != 0) {
-        p++;
-        if (StrNCaselessCompare(p, nameP, length) != 0) continue;
-        for (p += length; *p == ' ' || *p == '\t'; p++) {}
-        return p;
+    const Char *nameP = jobP->config.numberHeaderP, *valueP;
+    UInt16 length;
+    if (nameP == 0) return;
+    if (c != '\n') {
+        if (jobP->lineLength < NUMBER_LINE_CAPACITY)
+            jobP->line[jobP->lineLength++] = (Char)c;
+        return;
     }
-    return 0;
+    length = StrLen(nameP);
+    if (jobP->lineLength < NUMBER_LINE_CAPACITY && jobP->lineLength > length) {
+        jobP->line[jobP->lineLength] = '\0';
+        if (StrNCaselessCompare(jobP->line, nameP, length) == 0) {
+            for (valueP = jobP->line + length; *valueP == ' ' || *valueP == '\t';
+                 valueP++) {}
+            jobP->resultP->hasNumber =
+                TextParseUInt32(valueP, &jobP->resultP->number);
+        }
+    }
+    jobP->lineLength = 0;
 }
 
-/* The parser keeps only the start of Location; YouTube's are long. */
+/* The parser fails a redirect whose Location it cannot hold whole. */
 static void KeepLocation(NetJob *jobP)
 {
-    const Char *valueP, *endP;
-    if (jobP->locationP == 0) return;
-    valueP = FindHeader(jobP, "Location:");
-    if (valueP == 0) return;
-    for (endP = valueP; *endP != '\0' && *endP != '\r' && *endP != '\n';
-         endP++) {}
-    if (endP - valueP < jobP->locationCapacity) {
-        MemMove(jobP->locationP, valueP, endP - valueP);
-        jobP->locationP[endP - valueP] = '\0';
-    }
+    if (jobP->locationP != 0 &&
+        StrLen(jobP->parser.location) < jobP->locationCapacity)
+        StrCopy(jobP->locationP, jobP->parser.location);
 }
 
 static void ReadHeaders(NetJob *jobP)
 {
     NetJobResult *resultP = jobP->resultP;
-    const Char *nameP = jobP->config.numberHeaderP;
-    const Char *valueP = nameP != 0 ? FindHeader(jobP, nameP) : 0;
     resultP->httpStatus = jobP->parser.statusCode;
     resultP->contentLength = jobP->parser.contentLength;
-    resultP->hasNumber = valueP != 0 && TextParseUInt32(valueP, &resultP->number);
 }
 
 static UInt16 StepConnected(NetJob **jobPP)
@@ -400,6 +406,7 @@ static UInt16 StepRead(NetJob **jobPP)
         jobP->idleStart = TimGetTicks();
         /* Headers byte by byte, as in the tester, then the body in bulk. */
         while (offset < received && !jobP->parser.headersComplete) {
+            WatchHeader(jobP, jobP->buffer[offset]);
             if (HttpParserFeed(&jobP->parser, jobP->buffer + offset, 1) !=
                     httpOk) {
                 resultP->status = netJobHttpError;
@@ -626,6 +633,7 @@ static UInt16 Step(NetJob **jobPP)
                     tlsResult.tlsError, tlsResult.netError);
             if (jobP->sent == jobP->requestLength) {
                 HttpParserInit(&jobP->parser, 0, ForwardBody, jobP);
+                jobP->lineLength = 0;
                 jobP->state = jobStateRead;
                 jobP->idleStart = TimGetTicks();
                 jobP->lastRead = jobP->idleStart;

@@ -69,11 +69,19 @@ typedef struct Exchange {
 static UInt32 gNewestSegment;
 static Boolean gHasNewest;
 
-static void ReadNewest(const HttpParser *parserP)
+/* The parser holds one header line at a time, so header bytes are also
+ * gathered here, a line at a time, as they are fed to it. */
+static void WatchNewest(char *lineP, size_t *lengthP, size_t capacity, UInt8 c)
 {
-    const char *p = strstr(parserP->headers, "\nX-Head-Seqnum:");
-    gHasNewest = p != 0;
-    if (p != 0) gNewestSegment = (UInt32)strtoul(p + 16, 0, 10);
+    if (c != '\n') {
+        if (*lengthP < capacity - 1) lineP[(*lengthP)++] = (char)c;
+        return;
+    }
+    lineP[*lengthP] = '\0';
+    *lengthP = 0;
+    if (strncmp(lineP, "X-Head-Seqnum:", 14) != 0) return;
+    gHasNewest = true;
+    gNewestSegment = (UInt32)strtoul(lineP + 14, 0, 10);
 }
 
 /* Sends a request over TLS and feeds the reply to the HTTP parser, which
@@ -88,8 +96,11 @@ static UInt16 HttpsExchange(const char *hostP, const Char *requestP,
     SSL *sslP = 0;
     int fd = -1;
     UInt8 buffer[2048];
+    char line[64];
+    size_t lineLength = 0;
     UInt16 status = 0;
 
+    gHasNewest = false;
     if (ctxP == 0) {
         ctxP = SSL_CTX_new(TLS_client_method());
         SSL_CTX_set_default_verify_paths(ctxP);
@@ -124,9 +135,11 @@ static UInt16 HttpsExchange(const char *hostP, const Char *requestP,
             break;
         }
         /* Like the Palm client: headers byte by byte, then the body. */
-        while (offset < received && !exchange.parser.headersComplete)
+        while (offset < received && !exchange.parser.headersComplete) {
+            WatchNewest(line, &lineLength, sizeof(line), buffer[offset]);
             if (HttpParserFeed(&exchange.parser, buffer + offset++, 1) != httpOk)
                 goto done;
+        }
         if (offset < received &&
             HttpParserFeed(&exchange.parser, buffer + offset,
                 (UInt16)(received - offset)) != httpOk) {
@@ -136,7 +149,6 @@ static UInt16 HttpsExchange(const char *hostP, const Char *requestP,
         }
     }
     status = exchange.parser.statusCode;
-    ReadNewest(&exchange.parser);
 done:
     if (sslP != 0) SSL_free(sslP);
     if (fd >= 0) close(fd);

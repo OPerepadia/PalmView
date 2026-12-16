@@ -80,7 +80,7 @@ Live streams play the same way, with **Play** only. The player shows how long yo
 ## How it works
 
 - **API.** PalmView identifies itself as the YouTube app for visionOS, and as the iOS YouTube Studio app when it asks for a video's streams. YouTube gives these clients direct stream URLs, so no JavaScript has to run on the Palm.
-- **HTTPS.** YouTube requires modern TLS, which Palm OS lacks. [PalmTLS](https://github.com/palmsnipe/palm-tls) brings it to Palm OS (many thanks to its author). Use PalmTLS 0.1.3 or later. Its native ARM ChaCha20-Poly1305 decrypts fast enough for video.
+- **HTTPS.** YouTube requires modern TLS, which Palm OS lacks. [PalmTLS](https://github.com/palmsnipe/palm-tls) brings it to Palm OS (many thanks to its author). Use the PalmTLS attached to the release (0.1.17). Versions from 0.1.3 work, but older ones take up to a second to open each connection, which can interrupt the sound. Its native ARM ChaCha20-Poly1305 decrypts fast enough for video.
 - **Streaming.** YouTube serves video and audio as separate streams. Both are buffered in RAM and played as they arrive. Nothing is written to the SD card while streaming.
 - **Decoding.** Palm OS 5 runs regular apps in a 68K emulator, which is far too slow for video. H.264 and AAC are decoded in native ARM code with FFmpeg's decoders.
   Frames go straight to screen memory, timed to the sound.
