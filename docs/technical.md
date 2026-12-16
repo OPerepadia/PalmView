@@ -108,6 +108,9 @@ newest number.
   first times are a few ms apart.
 - **Starting.** A one-byte request (`range=0-0`, no `sq`) gives the newest
   number. Playback starts 15 s before it.
+- **HTTP 403.** PalmView asks for fresh audio and video links and keeps
+  the buffered samples. If YouTube refuses the same segment again,
+  playback stops. The log shows `live links refreshed` on success.
 - **Never ask early.** A request for a segment that is not out yet is held
   for up to 7.5 s, then answered with 204. That would hold up the other
   stream, so the feed asks for the next segment only a segment's time

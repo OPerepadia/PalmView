@@ -29,11 +29,10 @@ typedef struct StreamFeed StreamFeed;
 
 /* The formats must stay valid while the feed exists. Redirects rewrite
  * their URLs. seconds, the video's length, sets how fast to read; 0 if
- * unknown. live: the formats are a live stream's. Returns 0 if out of
- * memory. */
+ * unknown. Keep videoIdP and visitorP valid for live link refreshes. */
 StreamFeed *StreamFeedNew(const NetJobConfig *configP, const YtClient *clientP,
                           YtFormat *videoP, YtFormat *audioP, UInt32 seconds,
-                          Boolean live);
+                          Boolean live, const Char *videoIdP, const Char *visitorP);
 void StreamFeedFree(StreamFeed *f);
 
 /* The rest is what the player uses. */

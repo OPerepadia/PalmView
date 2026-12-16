@@ -1,4 +1,4 @@
-# <img src="src/palm/icon.svg" alt="" width="48" align="absmiddle"> PalmView
+# PalmView
 
 PalmView is a YouTube client for Palm OS 5, developed and tested on the Palm TX.
 

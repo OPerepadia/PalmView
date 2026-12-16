@@ -86,6 +86,7 @@ static UInt32 gPace = PACE_MINIMUM;
 static Boolean gLive;
 static UInt32 gSegmentTicks, gInitial, gQuietFrom, gQuietTo, gClock;
 static int gProbes, gHeld, gEarly, gCut, gCancelled, gWaits;
+static int gRefreshes, gRefusals;
 
 static int Fail(const char *messageP)
 {
@@ -202,6 +203,9 @@ static void Begin(NetJob *jobP, const Char *requestP)
         Fail("request without keep-alive");
     if (++gActive > 1) Fail("two requests in flight");
     gRequests++;
+    if (gLive && gRefreshes != 0 &&
+            !strstr(requestP, gRefreshes == 1 ? "id=2" : "id=3"))
+        Fail("old URL after live refresh");
     if (gLive) BeginLive(jobP, strstr(requestP, "sq="), rangeP);
     else BeginRange(jobP, rangeP);
 }
@@ -213,7 +217,6 @@ Boolean NetJobStart(NetJob **jobPP, const NetJobConfig *configP,
 {
     NetJob *jobP = (NetJob *)calloc(1, sizeof(NetJob));
     (void)requestLength;
-    if (!configP->keepAlive) Fail("keepAlive not set");
     MemSet(resultP, sizeof(*resultP), 0);
     jobP->sourceP = strcmp(hostP, gSources[0].hostP) == 0 ? &gSources[0]
         : &gSources[1];
@@ -222,7 +225,16 @@ Boolean NetJobStart(NetJob **jobPP, const NetJobConfig *configP,
     jobP->resultP = resultP;
     jobP->state = jobConnecting;
     jobP->wait = 20;        /* the connection and handshake take a while */
-    Begin(jobP, requestP);
+    if (strcmp(hostP, YT_API_HOST) == 0) {
+        if (!gLive || configP->keepAlive || ++gActive != 1 ||
+                !strstr(requestP, "\"videoId\":\"liveExample\"") ||
+                !strstr(requestP, "X-Goog-Visitor-Id: testVisitor"))
+            Fail("bad refresh request");
+        jobP->sourceP = 0;
+    } else {
+        if (!configP->keepAlive) Fail("keepAlive not set");
+        Begin(jobP, requestP);
+    }
     *jobPP = jobP;
     return true;
 }
@@ -261,6 +273,23 @@ UInt16 NetJobStep(NetJob **jobPP)
         return End(jobPP);
     }
     if (gTicks >= gQuietFrom && gTicks < gQuietTo) return netJobRunning;
+    if (s == 0) {
+        char json[512];
+        unsigned seconds = gFormats[0].segmentSeconds;
+        if (--jobP->wait > 0) return netJobRunning;
+        gRefreshes++;
+        snprintf(json, sizeof(json), "{\"playabilityStatus\":{\"status\":\"OK\"},"
+            "\"videoDetails\":{\"isLive\":true},\"streamingData\":{\"adaptiveFormats\":["
+            "{\"itag\":160,\"url\":\"https://v.example/v?id=%d\",\"targetDurationSec\":%u},"
+            "{\"itag\":140,\"url\":\"https://a.example/a?id=%d\",\"targetDurationSec\":%u}]}}",
+            gRefreshes + 1, seconds, gRefreshes + 1, seconds);
+        if (jobP->bodyProcP(jobP->contextP, (const UInt8 *)json, strlen(json)))
+            Fail("refresh JSON refused");
+        gActive--;
+        r->status = netJobOk;
+        r->httpStatus = 200;
+        return End(jobPP);
+    }
     switch (jobP->state) {
         case jobIdle:
             return netJobIdle;
@@ -279,6 +308,15 @@ UInt16 NetJobStep(NetJob **jobPP)
                 r->httpStatus = jobP->http;
                 r->hasNumber = true;
                 r->number = Newest();
+                if ((jobP->probe && gRefusals == 0) ||
+                    (s == &gSources[1] && s->sequence == FIRST_SEGMENT + 2 &&
+                     gRefusals == 1)) {
+                    gRefusals++;
+                    gActive--;
+                    r->status = netJobHttpError;
+                    r->httpStatus = 403;
+                    return End(jobPP);
+                }
                 if (jobP->http == 204) {
                     gActive--;
                     gEarly++;
@@ -390,6 +428,7 @@ static void OpenSource(int i, const char *pathP, const char *ringKbP)
         "https://%s/videoplayback?id=1", s->hostP);
     if (gLive) {
         FindSegments(s);
+        gFormats[i].itag = i == 0 ? 160 : 140;
         gFormats[i].segmentSeconds = (UInt16)MeasureLive(s);
         gFormats[i].bitrate = i == 0 ? 192223 : 144000;
     } else {
@@ -421,9 +460,36 @@ static void TestPace(const NetJobConfig *configP, const YtClient *clientP)
     StreamFeed *f;
     video.contentLength = 4310122UL;
     audio.contentLength = 3449447UL;
-    f = StreamFeedNew(configP, clientP, &video, &audio, 213, false);
+    f = StreamFeedNew(configP, clientP, &video, &audio, 213, false, 0, 0);
     if (f == 0 || f->pace != 45500UL) Fail("pace from the bitrates");
     StreamFeedFree(f);
+}
+
+static void TestRefreshFailure(const NetJobConfig *configP, const YtClient *clientP)
+{
+    YtFormat video = gFormats[0], audio = gFormats[1];
+    StreamFeed *f = StreamFeedNew(configP, clientP, &video, &audio, 0, true,
+        "liveExample", "testVisitor");
+    FeedTrack *v = &f->tracks[STREAM_FEED_VIDEO];
+    NetJobResult refused = { .status = netJobHttpError, .httpStatus = 403,
+        .hasNumber = true, .number = FIRST_SEGMENT };
+    int i;
+    v->result = refused;
+    Finished(f, v);
+    if (!f->refreshP || f->headKnown) Fail("accepted refused probe");
+    StreamFeedStop(f);
+    if (f->refreshP || gActive || v->refreshed)
+        Fail("refresh still active after stop");
+    StreamFeedStart(f, &gStreams[0], &gStreams[1], false);
+    v->result = refused;
+    Finished(f, v);
+    for (i = 0; f->refreshP && i < 50; i++) StreamFeedStep(f, false);
+    if (gRefreshes != 1 || StreamFeedError(f)) Fail("refresh after restart");
+    v->result = refused;
+    Finished(f, v);
+    if (!StreamFeedError(f) || gActive) Fail("retried refused probe twice");
+    StreamFeedFree(f);
+    gRefreshes = 0;
 }
 
 /* The player waits while either stream has nothing ready. */
@@ -537,10 +603,13 @@ int main(int argc, char **argv)
     for (i = 0; i < 2; i++) OpenSource(i, argv[1 + i], argv[3 + i]);
     YtClientDefaults(&client);
     MemSet(&config, sizeof(config), 0);
-    if (gLive) StartServer();
-    else TestPace(&config, &client);
+    if (gLive) {
+        TestRefreshFailure(&config, &client);
+        StartServer();
+    } else TestPace(&config, &client);
     /* Without a video's length, as here, the pace is the minimum. */
-    f = StreamFeedNew(&config, &client, &gFormats[0], &gFormats[1], 0, gLive);
+    f = StreamFeedNew(&config, &client, &gFormats[0], &gFormats[1], 0, gLive,
+        "liveExample", "testVisitor");
     if (f == 0 || StreamFeedLive(f) != gLive) Fail("feed not started");
     gPace = f->pace;
     StreamFeedStart(f, &gStreams[0], &gStreams[1], false);
@@ -557,6 +626,9 @@ int main(int argc, char **argv)
         if (gLive && gTaken[i] != gSources[i].samples) Fail("samples missing");
         if (gLive && StreamFeedRate(f, (UInt16)i) == 0) Fail("no rate");
     }
+    if (gLive && (gRefreshes != 2 || gProbes < 2 ||
+            !strstr(gFormats[0].url, "id=3") || !strstr(gFormats[1].url, "id=3")))
+        Fail("live links not refreshed");
     printf("%s ok: %u + %u samples, %d requests (%d reused, %d dropped, "
         "%d closed), %d seeks, rings %u + %u KB\n", gLive ? "live feed" : "feed",
         (unsigned)gTaken[0], (unsigned)gTaken[1], gRequests, gReused, gDropped,

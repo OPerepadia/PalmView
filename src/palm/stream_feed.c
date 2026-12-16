@@ -62,7 +62,15 @@ typedef struct FeedTrack {
     UInt32 segmentEnd;      /* and ends, once its first bytes are in */
     UInt32 segments;        /* how many are in */
     UInt32 largest;         /* the largest of them */
+    Boolean refreshed;      /* one refresh per missing segment */
 } FeedTrack;
+
+typedef struct LiveRefresh {
+    YtPlayer player;
+    JsonScanner scanner;
+    Char value[YT_JSON_VALUE_CAPACITY];
+    Char body[YT_BODY_CAPACITY];
+} LiveRefresh;
 
 struct StreamFeed {
     NetJobConfig config;
@@ -81,6 +89,9 @@ struct StreamFeed {
 
     UInt32 seconds;         /* the video's length, or 0 */
     Boolean live;
+    const Char *videoIdP;
+    const Char *visitorP;
+    LiveRefresh *refreshP;
     UInt32 segmentSeconds;
     Boolean headKnown;      /* not yet: asking only for its number */
     UInt32 head;            /* the newest segment YouTube has */
@@ -89,7 +100,7 @@ struct StreamFeed {
 
 StreamFeed *StreamFeedNew(const NetJobConfig *configP, const YtClient *clientP,
                           YtFormat *videoP, YtFormat *audioP, UInt32 seconds,
-                          Boolean live)
+                          Boolean live, const Char *videoIdP, const Char *visitorP)
 {
     StreamFeed *f = (StreamFeed *)MemPtrNew(sizeof(StreamFeed));
     UInt32 rate;
@@ -101,6 +112,8 @@ StreamFeed *StreamFeedNew(const NetJobConfig *configP, const YtClient *clientP,
     f->config.keepAlive = true;
     f->clientP = clientP;
     f->live = live;
+    f->videoIdP = videoIdP;
+    f->visitorP = visitorP;
     f->config.numberHeaderP = live ? LIVE_NUMBER_HEADER : 0;
     f->seconds = seconds;
     f->segmentSeconds = videoP->segmentSeconds;
@@ -160,6 +173,7 @@ void StreamFeedStart(StreamFeed *f, Mp4Stream *videoP, Mp4Stream *audioP,
         t->segmentStart = 0;
         t->segmentEnd = 0;
         t->segments = 0;
+        t->refreshed = false;
     }
     f->headKnown = false;
 }
@@ -176,6 +190,13 @@ void StreamFeedStop(StreamFeed *f)
     for (i = 0; i < 2; i++) {
         FeedTrack *t = &f->tracks[i];
         if (t->jobP != 0) Close(t);
+    }
+    if (f->refreshP != 0) {
+        MemPtrFree(f->refreshP);
+        f->refreshP = 0;
+        /* The refresh did not finish: let the next 403 try again. */
+        f->tracks[0].refreshed = false;
+        f->tracks[1].refreshed = false;
     }
     f->activeP = 0;
 }
@@ -338,6 +359,7 @@ static void StartLive(StreamFeed *f, UInt32 newest)
 static void NextSegment(FeedTrack *t)
 {
     UInt32 size = t->offset - t->segmentStart;
+    t->refreshed = false;
     if (size > t->largest) t->largest = size;
     t->segmentStart = t->offset;
     t->segments++;
@@ -376,9 +398,80 @@ static Boolean FinishedLive(StreamFeed *f, FeedTrack *t)
     return false;
 }
 
+static Int16 ReceivePlayer(void *contextP, const UInt8 *dataP, UInt16 length)
+{
+    LiveRefresh *r = (LiveRefresh *)contextP;
+    return JsonScanFeed(&r->scanner, dataP, length) == jsonOk ? 0 : 1;
+}
+
+/* Keep the buffered samples and segment positions. Both hosts may change. */
+static void RefreshLive(StreamFeed *f, FeedTrack *failedP)
+{
+    FeedTrack *v = &f->tracks[STREAM_FEED_VIDEO];
+    UInt16 video[] = { v->formatP->itag, 0 };
+    UInt16 audio[] = { f->tracks[STREAM_FEED_AUDIO].formatP->itag, 0 };
+    NetJobConfig config = f->config;
+    LiveRefresh *r;
+    UInt16 length;
+    StreamFeedStop(f);
+    failedP->refreshed = true;
+    r = (LiveRefresh *)MemPtrNew(sizeof(*r));
+    if (r == 0) {
+        f->errorP = "Out of memory.";
+        return;
+    }
+    YtPlayerInit(&r->player, video, audio, 0);
+    JsonScanInit(&r->scanner, r->value, sizeof(r->value), YtPlayerValue,
+        YtPlayerEnd, &r->player);
+    length = YtBuildPlayerRequest(f->clientP, f->visitorP, f->videoIdP,
+        r->body, v->request, sizeof(v->request));
+    config.keepAlive = false;
+    config.numberHeaderP = 0;
+    if (length == 0 || !NetJobStart(&v->jobP, &config, YT_API_HOST,
+            v->request, length, ReceivePlayer, r, &v->result)) {
+        MemPtrFree(r);
+        f->errorP = "Could not refresh the live stream.";
+        return;
+    }
+    f->refreshP = r;
+    UdpLogLine(f->config.logP, failedP->tagP, "refresh live links", 0, 0, 0);
+}
+
+static void StepRefresh(StreamFeed *f)
+{
+    FeedTrack *v = &f->tracks[STREAM_FEED_VIDEO];
+    FeedTrack *a = &f->tracks[STREAM_FEED_AUDIO];
+    LiveRefresh *r = f->refreshP;
+    YtPlayer *p = &r->player;
+    if (NetJobStep(&v->jobP) == netJobRunning) return;
+    if (v->result.status == netJobOk && JsonScanFinish(&r->scanner) == jsonOk &&
+            p->live && YtPlayerPlayable(p) &&
+            p->video[0].segmentSeconds == f->segmentSeconds &&
+            p->audio.segmentSeconds == a->formatP->segmentSeconds) {
+        StrCopy(v->formatP->url, p->video[0].url);
+        StrCopy(a->formatP->url, p->audio.url);
+        f->failed = false;
+        f->dropped = false;
+        UdpLogLine(f->config.logP, "feed", "live links refreshed", 0, 0, 0);
+    } else {
+        if (v->result.status != netJobOk) f->failure = v->result;
+        f->errorP = "Could not refresh the live stream.";
+    }
+    MemPtrFree(r);
+    f->refreshP = 0;
+}
+
 static void Finished(StreamFeed *f, FeedTrack *t)
 {
     UInt16 http = t->result.httpStatus;
+    /* A refused probe can still carry a segment number. Ignore it. */
+    if (f->live && t->result.status == netJobHttpError && http == 403) {
+        f->failed = true;
+        f->failure = t->result;
+        if (!t->refreshed) RefreshLive(f, t);
+        else f->errorP = "YouTube refused the live stream.";
+        return;
+    }
     if (f->live && !FinishedLive(f, t)) return;
     if (t->result.received != 0) {
         t->failures = 0;
@@ -520,6 +613,10 @@ void StreamFeedStep(StreamFeed *f, Boolean playing)
     if (f->allowance > NET_JOB_IO_CAPACITY) f->allowance = NET_JOB_IO_CAPACITY;
     f->paceTicks = now;
     if (f->errorP != 0) return;
+    if (f->refreshP != 0) {
+        StepRefresh(f);
+        return;
+    }
     if (t == 0) {
         UInt32 video = Want(f, &f->tracks[STREAM_FEED_VIDEO]);
         UInt32 audio = Want(f, &f->tracks[STREAM_FEED_AUDIO]);

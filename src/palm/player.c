@@ -328,7 +328,8 @@ static const Char *StartPlayback(AppState *s, UInt32 startMs)
     for (;;) {
         s->feedP = StreamFeedNew(&s->netConfig, s->streamClientP,
             &s->playerP->video[choice], &s->playerP->audio,
-            s->playerP->lengthSeconds, s->playerP->live);
+            s->playerP->lengthSeconds, s->playerP->live,
+            s->searchP->items[s->selected].videoId, s->prefs.visitor);
         if (s->feedP == 0) {
             MemSet(s->playbackP, sizeof(Playback), 0);
             return "Out of memory.";
