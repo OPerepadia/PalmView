@@ -467,6 +467,51 @@ static const Char *OpenFeed(char **argv, int argc)
     return PlaybackOpenStream(&gPlayback, &gFeed, false, gStartMs);
 }
 
+/* Frames shown in each second of steady playback, times 10 */
+#define MAX_SECONDS 7200
+static struct {
+    UInt16 fps10[MAX_SECONDS];
+    UInt32 count;
+    double start;
+    UInt32 shown;
+} gSeconds = { .start = -1 };
+
+static void CountSecond(const Playback *p)
+{
+    if (!p->playing || !p->started || p->buffering) {
+        gSeconds.start = -1;
+    } else if (gSeconds.start < 0) {
+        gSeconds.start = gNowMs;
+        gSeconds.shown = p->shown;
+    } else if (gNowMs - gSeconds.start >= 1000) {
+        if (gSeconds.count < MAX_SECONDS)
+            gSeconds.fps10[gSeconds.count++] = (UInt16)((p->shown - gSeconds.shown) *
+                10000.0 / (gNowMs - gSeconds.start) + 0.5);
+        gSeconds.start = gNowMs;
+        gSeconds.shown = p->shown;
+    }
+}
+
+static int CompareFps(const void *a, const void *b)
+{
+    return (int)*(const UInt16 *)a - (int)*(const UInt16 *)b;
+}
+
+/* The median second, the slowest, and how many fell below 80% of the median */
+static void PrintSeconds(void)
+{
+    UInt32 i, slow = 0, median;
+    if (gSeconds.count == 0) return;
+    qsort(gSeconds.fps10, gSeconds.count, sizeof(gSeconds.fps10[0]), CompareFps);
+    median = gSeconds.fps10[gSeconds.count / 2];
+    for (i = 0; i < gSeconds.count; i++)
+        if (gSeconds.fps10[i] * 5 < median * 4) slow++;
+    printf("per second: median %u.%u fps, slowest %u.%u, %u of %u under 80%% of "
+        "the median\n", (unsigned)(median / 10), (unsigned)(median % 10),
+        gSeconds.fps10[0] / 10, gSeconds.fps10[0] % 10, (unsigned)slow,
+        (unsigned)gSeconds.count);
+}
+
 #define MAX_SEEKS 4
 
 int main(int argc, char **argv)
@@ -530,6 +575,7 @@ int main(int argc, char **argv)
         Advance(COST_EVENT_LOOP);
         if (wait == evtWaitForever) break;
         Advance(wait * 1000.0 / TICKS_PER_SECOND);
+        CountSecond(p);
         if (streaming && (p->buffering || !p->started)) {
             waitedMs += gNowMs - before;
             seekWaitMs += gNowMs - before;
@@ -608,6 +654,9 @@ int main(int argc, char **argv)
         "%+.0f ms average, %+.0f ms worst\n", (unsigned)played,
         (unsigned)audio.samples, (unsigned)p->soundUnderruns,
         gSync.frames ? gSync.sum / gSync.frames : 0.0, gSync.worst);
+    printf("late or skipped: %u frames, %u dropped before decoding\n",
+        (unsigned)p->lateTotal, (unsigned)p->dropped);
+    PrintSeconds();
     if (streaming)
         printf("streaming: %u waits, %.1f s waiting, output %ux%u\n",
             (unsigned)p->bufferings, waitedMs / 1000, p->width, p->height);

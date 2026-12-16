@@ -246,7 +246,7 @@ static void UpdatePlayStatus(AppState *s)
     Append(textP, capacity, " fps, CPU ");
     AppendNumber(textP, capacity, p->cpuPercent);
     Append(textP, capacity, "%, skipped ");
-    AppendNumber(textP, capacity, p->skipped);
+    AppendNumber(textP, capacity, p->skipped + p->dropped);
     if (p->soundError != 0) {
         Append(textP, capacity, "\nNo sound: ");
         Append(textP, capacity, p->soundError);
@@ -733,7 +733,8 @@ void StepPlayback(AppState *s)
             UdpLogLine(s->logP, tagP, "level %, late %, peak net % ms",
                 p->level, p->lateTotal,
                 p->peakNet * 1000UL / SysTicksPerSecond());
-            UdpLogLine(s->logP, tagP, "net busy %", p->netPercent, 0, 0);
+            UdpLogLine(s->logP, tagP, "net busy %, skipped %, dropped %",
+                p->netPercent, p->skipped, p->dropped);
             if (s->logP != 0) {
                 UInt32 used, peak;
                 PlaybackArenaUse(p, &used, &peak);

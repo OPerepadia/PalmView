@@ -15,9 +15,10 @@
  * sound stream callback drains; the frames it has played set the clock.
  * Without sound, the clock is the system tick count.
  *
- * When video falls behind, quality drops a level at a time (see
- * kLevelFlags in playback.c) and comes back once there is time to spare.
- * If it is still far behind, video skips ahead to the next keyframe.
+ * When video falls behind, late frames that nothing refers to are not
+ * decoded, and quality drops a level at a time (see kLevelFlags in
+ * playback.c) until it comes back once there is time to spare. If it is
+ * still far behind, video skips ahead to the next keyframe.
  *
  * It can also play YouTube's two streams while they download (a
  * StreamFeed). The compressed data waits in RAM rings, and the clock stops
@@ -113,6 +114,7 @@ typedef struct Playback {
     Boolean draining;
     Boolean inputEnded;
     UInt32 decodeMs;        /* recent decode time per sample */
+    UInt16 nalLengthSize;   /* bytes before each NAL unit, 0 if unknown */
     Boolean catchingUp;     /* skipping to a keyframe */
     UInt32 catchUpMs;
 
@@ -130,9 +132,11 @@ typedef struct Playback {
     UInt32 windowBusy;      /* ticks spent decoding and drawing */
     UInt16 windowFrames;
     UInt16 windowShown;
-    UInt16 windowLate;
+    UInt16 windowLate;      /* late, skipped or dropped */
+    UInt16 windowDropped;
     UInt32 shown;
-    UInt32 skipped;
+    UInt32 skipped;         /* decoded, too late to draw */
+    UInt32 dropped;         /* too late to decode */
     UInt32 catchUps;
     UInt32 decodeErrors;
     UInt16 fps10;           /* frames shown per second, times 10 */

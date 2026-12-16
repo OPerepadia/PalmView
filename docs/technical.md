@@ -50,11 +50,15 @@
   first.
 - Frames are converted to RGB565 straight into the screen's framebuffer.
   144p is scaled up by area, so every video pixel gets the same width.
+- A frame that nothing refers to (`nal_ref_idc` 0, most B-frames) is not
+  decoded when it would be shown over 50 ms late. That saves a whole
+  decode, so the next frames come on time.
 - When decoding falls behind with the CPU busy, quality drops a level, and
-  it comes back when there is time to spare. The levels and rules are in
-  `playback.c`.
-- The status line shows the frame rate, CPU use, skipped frames, quality,
-  sound gaps, and while streaming the download speed.
+  it comes back when there is time to spare. Half rate waits until frames
+  that are kept come late too. The levels and rules are in `playback.c`.
+- The status line shows the frame rate, CPU use, skipped frames (dropped
+  before decoding or not drawn), quality, sound gaps, and while streaming
+  the download speed.
 
 On a TX, a 25 fps 144p frame takes about 25 ms to decode at full quality
 and 19 ms without deblocking.

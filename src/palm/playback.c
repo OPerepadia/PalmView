@@ -36,8 +36,10 @@
 #define MAX_PACKET_FRAMES 2048UL
 #define SOUND_PREFILL_FRAMES 8192UL
 
-/* A frame shown later than LATE_MS counts as late. Frames later than
- * SKIP_MS are not drawn, but never more than MAX_SKIPPED in a row. */
+/* A frame shown later than LATE_MS counts as late. Frames nothing refers
+ * to that would be that late are not decoded at all, and frames later
+ * than SKIP_MS are not drawn, but never more than MAX_SKIPPED of the two
+ * in a row. */
 #define LATE_MS 50
 #define SKIP_MS 120
 #define MAX_SKIPPED 4
@@ -53,7 +55,8 @@
  * with decoding keeping the CPU BUSY_CPU_PERCENT busy; late frames with
  * time to spare come from stalls that lower quality would not fix. Half
  * rate looks much worse than an odd late second, so dropping to it takes
- * two such seconds in a row. Quality goes up a level after CALM_WINDOWS
+ * two such seconds in a row, with late frames beyond the ones dropped
+ * before decoding. Quality goes up a level after CALM_WINDOWS
  * calm seconds in a row: below CALM_CPU_PERCENT, and not late. If it drops
  * again within LEVEL_HOLD_SECONDS, twice as many are needed. */
 #define MIN_LATE_FRAMES 3
@@ -416,6 +419,8 @@ static const Char *StartDecoders(Playback *p)
     if (Call(p, armCmdVideoOpen, (UInt32)p->sampleP, t->configLength,
             p->queueDepth, 0) != 0)
         return "The video decoder did not start.";
+    /* avcC's lengthSizeMinusOne */
+    p->nalLengthSize = t->configLength >= 5 ? (t->config[4] & 3) + 1 : 0;
     p->decoderOpen = true;
     p->timescale = t->timescale;
     p->started = false;
@@ -717,13 +722,55 @@ static Boolean CatchUp(Playback *p, Mp4Sample *sP)
     return true;
 }
 
+/* Whether nothing refers to the picture in sampleP: it has a slice, and
+ * none of its NAL units has nal_ref_idc set. Parameter sets always do, so
+ * a sample that carries them is kept. */
+static Boolean Disposable(const Playback *p, UInt32 size)
+{
+    const UInt8 *dataP = p->sampleP;
+    UInt32 offset = 0, n = p->nalLengthSize;
+    Boolean slice = false;
+    if (n == 0) return false;
+    while (offset + n < size) {
+        UInt32 length = 0, i;
+        for (i = 0; i < n; i++) length = length << 8 | dataP[offset + i];
+        offset += n;
+        if (length == 0 || length > size - offset || (dataP[offset] & 0x60) != 0)
+            return false;
+        if ((dataP[offset] & 0x1F) == 1) slice = true;
+        offset += length;
+    }
+    return slice && offset == size;
+}
+
+/* A frame that would be shown late, and that nothing refers to, is not
+ * decoded: its time goes to the frames after it. A level that skips all
+ * such frames already does this. */
+static Boolean DropLate(Playback *p, const Mp4Sample *sP)
+{
+    UInt32 dueMs;
+    if (!p->started || p->buffering || p->skippedInRow >= MAX_SKIPPED ||
+        (kLevelFlags[p->level] & DEC_SKIP_NONREF) != 0)
+        return false;
+    dueMs = FrameMs(p, sP->dts + (UInt32)sP->cto);
+    if (VideoMs(p) + p->decodeMs <= dueMs + LATE_MS || !Disposable(p, sP->size))
+        return false;
+    p->dropped++;
+    p->skippedInRow++;
+    p->windowFrames++;
+    p->windowLate++;
+    p->windowDropped++;
+    return true;
+}
+
 static void DecodeOne(Playback *p)
 {
-    UInt32 start = TimGetTicks(), elapsed;
+    UInt32 start = TimGetTicks(), elapsed, flags = kLevelFlags[p->level];
+    Boolean dropped = false;
     Mp4Sample s;
     Int32 result;
     if (p->draining) {
-        result = Call(p, armCmdVideoDecode, 0, 0, 0, kLevelFlags[p->level]);
+        result = Call(p, armCmdVideoDecode, 0, 0, 0, flags);
         if (result <= 0) p->inputEnded = true;
     } else {
         UInt16 next;
@@ -744,14 +791,23 @@ static void DecodeOne(Playback *p)
             p->decodeErrors++;
             return;
         }
+        /* The decoder parses the sample and skips its slices. */
+        dropped = DropLate(p, &s);
+        if (dropped) flags |= DEC_SKIP_NONREF;
         result = Call(p, armCmdVideoDecode, (UInt32)p->sampleP, s.size,
-            s.dts + (UInt32)s.cto, kLevelFlags[p->level]);
+            s.dts + (UInt32)s.cto, flags);
         if (result < 0) p->decodeErrors++;
     }
     ReadQueue(p);
     elapsed = TimGetTicks() - start;
     p->windowBusy += elapsed;
-    p->decodeMs = (p->decodeMs * 3 + TicksToMs(elapsed)) / 4;
+    /* A dropped sample takes little time and would pull the average down. */
+    if (!dropped) p->decodeMs = (p->decodeMs * 3 + TicksToMs(elapsed)) / 4;
+}
+
+static Boolean ManyLate(UInt16 late, UInt16 frames)
+{
+    return late >= MIN_LATE_FRAMES && (UInt32)late * 10UL > frames;
 }
 
 /* Once a second: statistics, and the quality level. */
@@ -759,7 +815,7 @@ static void EndWindow(Playback *p)
 {
     UInt32 now = TimGetTicks(), elapsed = now - p->windowStart;
     UInt32 perSecond = SysTicksPerSecond();
-    Boolean late, busy;
+    Boolean late, busy, keptBusy;
     if (elapsed < perSecond) return;
     p->fps10 = (UInt16)((UInt32)p->windowShown * 10UL * perSecond / elapsed);
     p->cpuPercent = (UInt16)(p->windowBusy >= elapsed ? 100
@@ -773,13 +829,15 @@ static void EndWindow(Playback *p)
         p->windowReceived = received;
     }
     p->lateTotal += p->windowLate;
-    late = p->windowLate >= MIN_LATE_FRAMES &&
-        (UInt32)p->windowLate * 10UL > p->windowFrames;
+    late = ManyLate(p->windowLate, p->windowFrames);
     busy = late && p->cpuPercent >= BUSY_CPU_PERCENT;
+    /* Half rate drops every frame nothing refers to. While dropping only
+     * the late ones keeps the others on time, it would not help. */
+    keptBusy = busy && ManyLate(p->windowLate - p->windowDropped, p->windowFrames);
     if (p->settleWindows != 0) {
         p->settleWindows--;
-    } else if (busy && p->level + 1 < PLAYBACK_LEVELS &&
-               (p->level + 2 < PLAYBACK_LEVELS || p->strained)) {
+    } else if (p->level + 2 < PLAYBACK_LEVELS ? busy
+               : p->level + 1 < PLAYBACK_LEVELS && keptBusy && p->strained) {
         if (p->lastLevelDown != 0 &&
             now - p->lastLevelDown < LEVEL_HOLD_SECONDS * perSecond &&
             p->calmNeeded < MAX_CALM_WINDOWS)
@@ -796,12 +854,13 @@ static void EndWindow(Playback *p)
     } else {
         p->calmWindows = 0;
     }
-    p->strained = busy;
+    p->strained = keptBusy;
     p->windowStart = now;
     p->windowBusy = 0;
     p->windowFrames = 0;
     p->windowShown = 0;
     p->windowLate = 0;
+    p->windowDropped = 0;
     p->windowNet = 0;
 }
 
@@ -881,6 +940,7 @@ static void ResetWindow(Playback *p)
     p->windowFrames = 0;
     p->windowShown = 0;
     p->windowLate = 0;
+    p->windowDropped = 0;
     p->windowNet = 0;
     if (p->feedP != 0) p->windowReceived = StreamFeedReceived(p->feedP);
 }
