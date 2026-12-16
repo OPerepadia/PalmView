@@ -21,7 +21,7 @@
 #define M68K_TIMEOUT_SECONDS 600
 #define STEP_SLICE_TICKS 10
 #define CLIENT_FILE STORE_DIR "/client.txt"
-#define CLIENT_FILE_CAPACITY 1024
+#define CLIENT_FILE_CAPACITY 2048
 #define PREFS_ID 0
 #define PREFS_VERSION 4
 
@@ -294,14 +294,16 @@ static void LoadSettings(AppState *s)
     if (s->prefs.volume >= VOLUME_LEVELS) s->prefs.volume = VOLUME_DEFAULT;
     if (s->prefs.quality >= YT_VIDEO_CHOICES) s->prefs.quality = quality144;
     YtClientDefaults(&s->client);
-    /* A client.txt on the card overrides the client when YouTube changes
-     * what it accepts; see README. */
+    YtPlayerClientDefaults(&s->playerClient);
+    /* A client.txt on the card overrides the clients when YouTube changes
+     * what it accepts; see docs/technical.md. */
     if (StoreOpenVolume(&s->volume) != errNone) return;
     textP = (Char *)MemPtrNew(CLIENT_FILE_CAPACITY);
     if (textP == 0) return;
     if (StoreReadText(s->volume, CLIENT_FILE, textP, CLIENT_FILE_CAPACITY,
             &length) == errNone) {
-        YtClientParse(&s->client, textP, length);
+        YtClientParse(&s->client, "", textP, length);
+        YtClientParse(&s->playerClient, YT_PLAYER_PREFIX, textP, length);
         ReadLogDest(s, textP, length);
     }
     MemPtrFree(textP);

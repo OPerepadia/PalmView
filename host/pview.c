@@ -31,6 +31,8 @@ static const UInt16 kVideoItags[] = { 160, 0 };
 static const UInt16 kAudioItags[] = { 140, 139, 0 };
 
 static YtClient gClient;
+static YtClient gPlayerClient;
+static const YtClient *gStreamClientP;
 static Char gVisitor[YT_VISITOR_CAPACITY];
 
 static const char *VisitorPath(void)
@@ -247,14 +249,21 @@ static int Channel(const char *channelIdP, int pages)
     return 0;
 }
 
-static Boolean LoadPlayer(const char *videoIdP, YtPlayer *playerP)
+static Boolean LoadPlayer(const char *videoIdP, YtPlayer *playerP, Boolean live)
 {
     static Char request[YT_REQUEST_CAPACITY], body[YT_BODY_CAPACITY];
-    YtPlayerInit(playerP, kVideoItags, kAudioItags, 0);
-    if (!ApiCall(request, YtBuildPlayerRequest(&gClient, gVisitor, videoIdP,
-            body, request, sizeof(request)), YtPlayerValue, YtPlayerEnd,
-            playerP)) return false;
-    SaveVisitor(playerP->visitor);
+    gStreamClientP = live ? &gClient : &gPlayerClient;
+    for (;;) {
+        YtPlayerInit(playerP, kVideoItags, kAudioItags, 0);
+        if (!ApiCall(request, YtBuildPlayerRequest(gStreamClientP, gVisitor,
+                videoIdP, body, request, sizeof(request)), YtPlayerValue,
+                YtPlayerEnd, playerP)) return false;
+        SaveVisitor(playerP->visitor);
+        if (gStreamClientP == &gClient || YtPlayerPlayable(playerP)) break;
+        fprintf(stderr, "Nothing playable as %s, trying %s\n", gPlayerClient.name,
+            gClient.name);
+        gStreamClientP = &gClient;
+    }
     printf("status: %s %s\ntitle: %s\nauthor: %s\nlength: %lu s%s\n",
         playerP->status, playerP->reason, playerP->title, playerP->author,
         (unsigned long)playerP->lengthSeconds, playerP->live ? " (live)" : "");
@@ -272,7 +281,7 @@ static Boolean LoadPlayer(const char *videoIdP, YtPlayer *playerP)
 static int Info(const char *videoIdP)
 {
     static YtPlayer player;
-    if (!LoadPlayer(videoIdP, &player)) return 1;
+    if (!LoadPlayer(videoIdP, &player, false)) return 1;
     return YtPlayerPlayable(&player) ? 0 : 3;
 }
 
@@ -290,7 +299,7 @@ static Boolean Fetch(const YtFormat *formatP, UInt32 sequence, UInt32 start,
     const Char *pathP;
     UInt16 length, status;
     if (!YtSplitUrl(formatP->url, host, sizeof(host), &pathP)) return false;
-    length = YtBuildSegmentRequest(&gClient, formatP->url, sequence, start,
+    length = YtBuildSegmentRequest(gStreamClientP, formatP->url, sequence, start,
         end, false, request, sizeof(request));
     status = HttpsExchange(host, request, length, bodyProcP, fileP);
     if (status == 200 || status == 206) return true;
@@ -348,7 +357,7 @@ static int Live(const char *videoIdP, const char *dirP, UInt32 count)
     static YtPlayer player;
     char videoPath[512], audioPath[512];
     UInt32 first;
-    if (!LoadPlayer(videoIdP, &player)) return 1;
+    if (!LoadPlayer(videoIdP, &player, true)) return 1;
     if (!player.live || !YtPlayerPlayable(&player)) {
         fprintf(stderr, "not a playable live stream\n");
         return 3;
@@ -430,7 +439,7 @@ static int Get(const char *videoIdP, const char *dirP)
     static YtPlayer player;
     char videoPath[512], audioPath[512], outPath[640];
     Char name[80];
-    if (!LoadPlayer(videoIdP, &player)) return 1;
+    if (!LoadPlayer(videoIdP, &player, false)) return 1;
     if (!YtPlayerDownloadable(&player)) {
         fprintf(stderr, player.live ? "a live stream\n" : "not playable\n");
         return 3;
@@ -448,6 +457,7 @@ static int Get(const char *videoIdP, const char *dirP)
 int main(int argc, char **argv)
 {
     YtClientDefaults(&gClient);
+    YtPlayerClientDefaults(&gPlayerClient);
     LoadVisitor();
     if ((argc == 3 || argc == 4) && strcmp(argv[1], "search") == 0)
         return Search(argv[2], argc == 4 ? atoi(argv[3]) : 1);

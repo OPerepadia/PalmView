@@ -36,9 +36,7 @@
 #define YT_MAX_ITAG_CHOICES 4
 #define YT_VIDEO_CHOICES 2
 
-/* The client YouTube sees. Defaults are the visionOS app, which currently
- * returns direct stream URLs without a JavaScript challenge or PO token.
- * When YouTube changes that, override these from a settings file. */
+/* The client YouTube sees. */
 typedef struct YtClient {
     Char name[24];
     Char version[24];
@@ -50,10 +48,13 @@ typedef struct YtClient {
     Char osVersion[24];
 } YtClient;
 
+/* Browsing and live streams use the main client. */
 void YtClientDefaults(YtClient *clientP);
-/* Applies "key=value" lines (name, version, nameId, userAgent, deviceMake,
- * deviceModel, osName, osVersion). Unknown keys and '#' lines are ignored. */
-void YtClientParse(YtClient *clientP, const Char *textP, UInt16 length);
+void YtPlayerClientDefaults(YtClient *clientP);
+/* Read client fields from client.txt using "" or "player." as the prefix. */
+#define YT_PLAYER_PREFIX "player."
+void YtClientParse(YtClient *clientP, const Char *prefixP, const Char *textP,
+                   UInt16 length);
 
 /* Builds a complete HTTP/1.1 request. Returns its length, or 0 if it does
  * not fit. bodyP is scratch space of YT_BODY_CAPACITY bytes. queryP is

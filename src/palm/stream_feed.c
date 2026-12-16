@@ -403,7 +403,7 @@ static void Finished(StreamFeed *f, FeedTrack *t)
     }
     if (t->result.status == netJobHttpError && http >= 400 && http < 500) {
         f->errorP = http == 403
-            ? "The stream link has expired. Go back and open the video again."
+            ? "YouTube refused the stream. Reopen the video from the list."
             : "YouTube refused the stream.";
         return;
     }

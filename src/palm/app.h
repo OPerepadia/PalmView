@@ -125,6 +125,8 @@ typedef struct AppState {
     NetJobConfig netConfig;
 
     YtClient client;
+    YtClient playerClient;
+    const YtClient *streamClientP;  /* issued the current stream URLs */
     AppPrefs prefs;
     YtSearch *searchP;
     Char query[HISTORY_CAPACITY];   /* the search the pages are of */

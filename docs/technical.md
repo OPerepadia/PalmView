@@ -319,6 +319,13 @@ Without a `log=` line nothing is sent.
 
 - Search, video info and channel videos use YouTube's own API
   (`/youtubei/v1/search`, `/player` and `/browse`).
+- PalmView uses `IOS_PRODUCER` for recorded videos because some
+  [visionOS streams return HTTP 403](https://github.com/TeamNewPipe/NewPipe/issues/13824)
+  past the first MiB. Playback and downloads use the same user agent as
+  the player request.
+- Browsing and known live streams use `VISIONOS`. If `IOS_PRODUCER` returns
+  no playable formats, PalmView asks `VISIONOS` once. This also handles
+  live streams opened from bookmarks.
 - A channel's screen shows 15 videos per page, so it never uses more memory
   than search results. Replies list about 30 videos, so each makes two pages.
 - Channel tokens reach about 4.2 KB. The buffers for that large a request are
@@ -352,8 +359,11 @@ Without a `log=` line nothing is sent.
 ### When YouTube changes
 
 YouTube changes its API from time to time, and videos may stop working.
-Put a `client.txt` file in `/PalmView` on the card with new client
-values. Unknown keys and lines starting with `#` are ignored:
+To change either client, edit `/PalmView/client.txt` on the card and restart
+PalmView. Unspecified fields keep their defaults. Lines starting with `#`
+and unknown keys are ignored.
+
+These settings control browsing, live streams and the fallback for videos.
 
 ```
 name=VISIONOS
@@ -364,6 +374,19 @@ deviceMake=Apple
 deviceModel=RealityDevice17,1
 osName=visionOS
 osVersion=26.5.23O471
+```
+
+The `player.` settings control playback and downloads of recorded videos.
+
+```
+player.name=IOS_PRODUCER
+player.version=0.147.945
+player.nameId=92
+player.userAgent=com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)
+player.deviceMake=Apple
+player.deviceModel=iPhone16,2
+player.osName=iPhone
+player.osVersion=18.3.2.22D82
 ```
 
 Good values come from yt-dlp's `INNERTUBE_CLIENTS` in

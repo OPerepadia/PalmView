@@ -189,15 +189,48 @@ static void TestVersions(void)
 static void TestClientParse(void)
 {
     YtClient client;
+    YtClient playerClient;
     const char *textP = "# comment\r\nname = TVHTML5\nversion=7.1\n"
-        "nameId=7\nunknown=1\nuserAgent=Test Agent/1.0  \n";
+        "nameId=7\nunknown=1\nuserAgent=Test Agent/1.0  \n"
+        "player.name=ANDROID_VR\nplayer.=x\nplayer.osName = Android\n"
+        "log=192.0.2.1\n";
     YtClientDefaults(&client);
-    YtClientParse(&client, textP, (UInt16)strlen(textP));
+    ExpectText("live client default", client.name, "VISIONOS");
+    YtClientParse(&client, "", textP, (UInt16)strlen(textP));
     ExpectText("client name", client.name, "TVHTML5");
     ExpectText("client version", client.version, "7.1");
     ExpectText("client name id", client.nameId, "7");
     ExpectText("client user agent", client.userAgent, "Test Agent/1.0");
     ExpectText("client device kept", client.deviceMake, "Apple");
+    ExpectText("client skips player keys", client.osName, "visionOS");
+    YtPlayerClientDefaults(&playerClient);
+    ExpectText("player client default", playerClient.name, "IOS_PRODUCER");
+    YtClientParse(&playerClient, YT_PLAYER_PREFIX, textP, (UInt16)strlen(textP));
+    ExpectText("player client name", playerClient.name, "ANDROID_VR");
+    ExpectText("player client os", playerClient.osName, "Android");
+    ExpectText("player client skips plain keys", playerClient.version,
+        "0.147.945");
+}
+
+static void TestVideoClient(void)
+{
+    YtClient video;
+    Char body[YT_BODY_CAPACITY], request[YT_REQUEST_CAPACITY];
+    Char visitor[YT_VISITOR_CAPACITY];
+    YtPlayerClientDefaults(&video);
+    memset(visitor, 'V', sizeof(visitor) - 1);
+    visitor[sizeof(visitor) - 1] = '\0';
+    Expect("video player request fits", YtBuildPlayerRequest(&video, visitor,
+        "dQw4w9WgXcQ", body, request, sizeof(request)) != 0);
+    Expect("video client headers and body agree",
+        strstr(request, "X-YouTube-Client-Name: 92\r\n") != 0 &&
+        strstr(request, "X-YouTube-Client-Version: 0.147.945\r\n") != 0 &&
+        strstr(body, "\"clientName\":\"IOS_PRODUCER\"") != 0 &&
+        strstr(body, video.userAgent) != 0);
+    Expect("audio seek uses video client", YtBuildMediaRequest(&video,
+        "https://a.example/v?id=1", 940383, 1071454, true, request,
+        sizeof(request)) != 0 && strstr(request, "&range=940383-1071454 ") != 0 &&
+        strstr(request, "User-Agent: com.google.ios.youtubeproducer/") != 0);
 }
 
 static int StartsWith(const char *textP, const char *prefixP)
@@ -733,6 +766,7 @@ int main(void)
     TestShorten();
     TestVersions();
     TestClientParse();
+    TestVideoClient();
     TestUrls();
     TestRedirects();
     TestApiRequests();

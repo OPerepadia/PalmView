@@ -326,7 +326,7 @@ static const Char *StartPlayback(AppState *s, UInt32 startMs)
         return "Wi-Fi unavailable.";
     }
     for (;;) {
-        s->feedP = StreamFeedNew(&s->netConfig, &s->client,
+        s->feedP = StreamFeedNew(&s->netConfig, s->streamClientP,
             &s->playerP->video[choice], &s->playerP->audio,
             s->playerP->lengthSeconds, s->playerP->live);
         if (s->feedP == 0) {

@@ -310,27 +310,36 @@ void PlayDetail(AppState *s)
     FrmPopupForm(PlayForm);
 }
 
-void StartPlayer(AppState *s)
+static void RequestPlayer(AppState *s, const YtClient *clientP)
 {
     const YtSearchItem *itemP = &s->searchP->items[s->selected];
-    FreeBitmap(&s->detailThumbP, &s->detailBitsP);
+    s->streamClientP = clientP;
     YtPlayerInit(s->playerP, kVideoItags, kAudioItags, &s->codec);
-    s->percent = 0;
-    s->quality = s->prefs.quality;
-    s->saved = false;
-    s->playerFailed = false;
     BuildInfo(s);
     JsonScanInit(&s->scanner, s->jsonValue, sizeof(s->jsonValue),
         YtPlayerValue, YtPlayerEnd, s->playerP);
     s->progress[0] = '\0';
     /* Where the stream sizes will be; FinishPlayer builds the info again. */
     AppendInfoLine(s->info, sizeof(s->info), "Getting stream info...");
-    if (!StartApiJob(s, taskPlayer, YtBuildPlayerRequest(&s->client,
+    if (!StartApiJob(s, taskPlayer, YtBuildPlayerRequest(clientP,
             s->prefs.visitor, itemP->videoId, s->body, s->request,
             sizeof(s->request)))) {
         s->playerFailed = true;
         BuildInfo(s);
+    } else {
+        UdpLogLine(s->logP, clientP->name, "player request", 0, 0, 0);
     }
+}
+
+void StartPlayer(AppState *s)
+{
+    const YtSearchItem *itemP = &s->searchP->items[s->selected];
+    FreeBitmap(&s->detailThumbP, &s->detailBitsP);
+    s->percent = 0;
+    s->quality = s->prefs.quality;
+    s->saved = false;
+    s->playerFailed = false;
+    RequestPlayer(s, itemP->live ? &s->client : &s->playerClient);
 }
 
 void RetryDetail(AppState *s)
@@ -361,6 +370,10 @@ void FinishPlayer(AppState *s)
                 FindSavedCopy(s);
                 DescribeSavedCopy(s);
             }
+        } else if (s->streamClientP == &s->playerClient) {
+            /* Try the main client once, including for unmarked live streams. */
+            RequestPlayer(s, &s->client);
+            return;
         } else if (StrCompare(playerP->status, "OK") != 0) {
             StrCopy(s->progress, "YouTube: ");
             Append(s->progress, sizeof(s->progress), playerP->reason[0] != '\0'

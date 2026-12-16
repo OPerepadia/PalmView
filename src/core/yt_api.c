@@ -27,6 +27,21 @@ void YtClientDefaults(YtClient *clientP)
     StrCopy(clientP->osVersion, "26.5.23O471");
 }
 
+void YtPlayerClientDefaults(YtClient *clientP)
+{
+    MemSet(clientP, sizeof(*clientP), 0);
+    StrCopy(clientP->name, "IOS_PRODUCER");
+    StrCopy(clientP->version, "0.147.945");
+    StrCopy(clientP->nameId, "92");
+    StrCopy(clientP->userAgent,
+        "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; "
+        "CPU iOS 18_3_2 like Mac OS X;)");
+    StrCopy(clientP->deviceMake, "Apple");
+    StrCopy(clientP->deviceModel, "iPhone16,2");
+    StrCopy(clientP->osName, "iPhone");
+    StrCopy(clientP->osVersion, "18.3.2.22D82");
+}
+
 static Boolean KeyIs(const Char *startP, UInt16 length, const Char *keyP)
 {
     return StrLen(keyP) == length && StrNCompare(startP, keyP, length) == 0;
@@ -61,9 +76,10 @@ static void SetClientField(YtClient *clientP, const Char *keyP,
     fieldP[valueLength] = '\0';
 }
 
-void YtClientParse(YtClient *clientP, const Char *textP, UInt16 length)
+void YtClientParse(YtClient *clientP, const Char *prefixP, const Char *textP,
+                   UInt16 length)
 {
-    UInt16 offset = 0;
+    UInt16 offset = 0, prefixLength = StrLen(prefixP);
     while (offset < length) {
         UInt16 start = offset, end, equals;
         while (offset < length && textP[offset] != '\n') offset++;
@@ -78,6 +94,10 @@ void YtClientParse(YtClient *clientP, const Char *textP, UInt16 length)
             UInt16 keyEnd = equals, valueStart = equals + 1;
             while (keyEnd > start && textP[keyEnd - 1] == ' ') keyEnd--;
             while (valueStart < end && textP[valueStart] == ' ') valueStart++;
+            if (keyEnd - start <= prefixLength || (prefixLength != 0 &&
+                    StrNCompare(textP + start, prefixP, prefixLength) != 0))
+                continue;
+            start += prefixLength;
             SetClientField(clientP, textP + start, keyEnd - start,
                 textP + valueStart, end - valueStart);
         }

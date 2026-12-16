@@ -87,7 +87,7 @@ static void StartChunk(AppState *s)
     UInt32 end = s->offset + CHUNK_BYTES - 1;
     UInt16 length;
     if (end >= formatP->contentLength) end = formatP->contentLength - 1;
-    length = YtBuildMediaRequest(&s->client, formatP->url, s->offset, end,
+    length = YtBuildMediaRequest(s->streamClientP, formatP->url, s->offset, end,
         false, s->request, sizeof(s->request));
     if (length == 0 || !YtSplitUrl(formatP->url, s->host, sizeof(s->host),
             &pathP)) {
